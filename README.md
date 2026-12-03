@@ -1,5 +1,7 @@
 # SmartDelivery — Infrastructure
 
+> ⚠️ **Status:** the live cluster is offline while I rebuild it from the [migration runbook](docs/REPO_VS_CLUSTER_AUDIT.md#migration-runbook-new-provider). The public API is down until then; the code, manifests and write-ups here are current.
+
 Kubernetes infrastructure for the [SmartDelivery](https://github.com/PrakashRajanSakthivel/SmartDelivery) microservices showcase: five .NET 10 services on a self-managed two-node k3s cluster (Hetzner), behind an Istio service mesh, with a full observability stack, GitHub Actions CI/CD and documented chaos testing.
 
 Public API: `https://smartdeliveryapi.rajanhub.com` (Cloudflare → Istio IngressGateway, TLS with a Cloudflare Origin Certificate).
