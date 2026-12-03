@@ -1,19 +1,23 @@
 # SmartDelivery — Infrastructure
 
-Kubernetes infrastructure for the [SmartDelivery](SmartDelivery/) microservices showcase. Runs on a single-node k3s cluster on Hetzner VPS with Istio service mesh, full observability stack, and GitHub Actions CI/CD.
+Kubernetes infrastructure for the [SmartDelivery](https://github.com/PrakashRajanSakthivel/SmartDelivery) microservices showcase: five .NET 10 services on a self-managed two-node k3s cluster (Hetzner), behind an Istio service mesh, with a full observability stack, GitHub Actions CI/CD and documented chaos testing.
+
+Public API: `https://smartdeliveryapi.rajanhub.com` (Cloudflare → Istio IngressGateway, TLS with a Cloudflare Origin Certificate).
 
 ## Architecture
 
 ```
-Cloudflare → Istio IngressGateway → 5 .NET microservices (Istio sidecar mesh)
+Cloudflare → Istio IngressGateway → 5 .NET 10 microservices (Istio sidecar mesh) → Azure SQL (one DB per service)
                                           ↓
                               Prometheus · Grafana · Jaeger · Kiali
                                           ↓
                               Elasticsearch · Kibana (logging namespace)
 ```
 
-**Cluster:** k3s v1.33.3 · single node · 4 vCPU / 7.5 GiB · Hetzner CX22
-**Istio:** 1.25.2 · individual Helm charts · resources tuned for single-node
+**Cluster:** k3s v1.33.3 · two Hetzner CX22 nodes: `sd-master` (server) + `sd-worker-0` (agent) on a private network
+**Istio:** 1.25.2 · individual Helm charts · sidecars on all services, mTLS in permissive mode
+**Data:** Azure SQL per service (auto-pause; readiness probes hit `/ping` so idle DBs can sleep)
+**Front end:** Angular, deployed to Azure Static Web Apps
 **Observability:** Istio-bundled Prometheus + Grafana + Jaeger + Kiali · kube-state-metrics · node-exporter
 
 ## Repository Layout
@@ -22,8 +26,10 @@ Cloudflare → Istio IngressGateway → 5 .NET microservices (Istio sidecar mesh
 |---|---|
 | `release/` | kubectl-apply manifests — namespaces, deployments, HPAs, configmaps |
 | `Smart/` | Helm values files for all components (reflects live cluster state) |
-| `base/` | GHA kubeconfig template + firewall scripts |
-| `docs/` | Architecture, infra spec, CI/CD spec, repo-vs-cluster audit |
+| `base/` | CI deployer RBAC (`gha.yaml`), kubeconfig composer (`compose.ps1`), Hetzner firewall scripts, nginx config |
+| `.github/workflows/` | Per-service build and release workflows, DB migration pipeline, front-end build |
+| `issues-resolved/` | Root-cause write-ups of real incidents |
+| `docs/` | Infra spec, observability, CI/CD spec, change tracker, chaos testing, worker-node setup, roadmap |
 
 ## Before You Deploy
 
@@ -86,13 +92,18 @@ helm install headlamp headlamp/headlamp -n kube-system -f Smart/headlamp-values.
 
 ## CI/CD
 
-GitHub Actions workflows in `base/gha.yaml`. Triggered on push to `main`.
-Requires GHA secrets: `KUBECONFIG` (base64-encoded kubeconfig), `GHCR_TOKEN`.
+Workflows live in `.github/workflows/` and are run manually (`workflow_dispatch`), choosing the SmartDelivery branch to build:
 
-To regenerate the deploy token:
-```bash
-kubectl create token gha-deployer -n kube-system --duration=8760h
+1. **Build** (`build-<service>.yml` → `build-service-reusable.yml`): `dotnet publish` on .NET 10, Docker image pushed to GHCR, tagged with the run ID.
+2. **Release** (`release-<service>.yml` → `release-service-reusable.yml`): opens the Hetzner firewall for the runner, applies the ConfigMap and Deployment with the exact image from a successful build, then closes the firewall. Releases are serialised, and a release fails rather than deploying `:latest` or a placeholder JWT key.
+3. **Database migrations** (`database-migration-pipeline.yml`): applies EF Core migrations per service to Azure SQL.
+4. **Front end** (`build-frontend.yml`): builds the Angular app and deploys it to Azure Static Web Apps.
+
+The deployer identity is the `gha-deployer` service account defined in `base/gha.yaml`. To mint its kubeconfig and store it as the `KUBECONFIG` secret without writing it to disk:
+```powershell
+./base/compose.ps1 -SetSecret
 ```
+Other secrets used: `GHCR_PAT`, `JWT_SECRET_KEY`, `HCLOUD_TOKEN`, `FIREWALL_ID`, `AZURE_CREDENTIALS`, `AZURE_RESOURCE_GROUP`, `AZURE_SQL_SERVER`, `AZURE_STATIC_WEB_APPS_API_TOKEN` and one `*_DB_CONNECTION_STRING` per service. See [docs/TECH_SPEC_CICD.md](docs/TECH_SPEC_CICD.md).
 
 ## Documentation
 
@@ -102,4 +113,15 @@ kubectl create token gha-deployer -n kube-system --duration=8760h
 | [docs/OBSERVABILITY_ARCH.md](docs/OBSERVABILITY_ARCH.md) | Metric collection flow, Prometheus scrape topology, Grafana dashboards |
 | [docs/REPO_VS_CLUSTER_AUDIT.md](docs/REPO_VS_CLUSTER_AUDIT.md) | Live cluster vs repo diff, migration runbook |
 | [docs/TECH_SPEC_CICD.md](docs/TECH_SPEC_CICD.md) | CI/CD pipeline specification |
-| [SmartDelivery/TECH_SPEC.md](SmartDelivery/TECH_SPEC.md) | Application architecture |
+| [docs/WORKER_NODE_SETUP.md](docs/WORKER_NODE_SETUP.md) | Adding `sd-worker-0` to the cluster |
+| [docs/CHAOS_TESTING.md](docs/CHAOS_TESTING.md) | Istio fault-injection experiments and results |
+| [docs/CHANGE_TRACKER.md](docs/CHANGE_TRACKER.md) | Log of infrastructure changes and the reasons for them |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Scale-out, load testing, chaos testing, alerting |
+| [SmartDelivery README](https://github.com/PrakashRajanSakthivel/SmartDelivery#readme) | Application architecture and APIs |
+
+## Resolved Incidents
+
+| Incident | Root cause |
+|---|---|
+| [Istio VirtualService rewrite ignored](issues-resolved/istio-virtualservice-rewrite-ignored.md) | Prefix `/orderservice` + rewrite `/` produced `//api/...`, which Kestrel did not route (404); found in Envoy's live `config_dump` |
+| [Port 80 blocked](issues-resolved/port80-traefik-hostport-conflict.md) | k3s's bundled Traefik claimed `hostPort: 80` through an nftables DNAT rule ahead of Istio |
